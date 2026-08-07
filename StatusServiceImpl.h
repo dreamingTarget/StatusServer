@@ -32,10 +32,10 @@ public:
 private:
 	void insertToken(int uid, std::string token);
 	ChatServer getChatServer();
-	std::unordered_map<std::string, ChatServer> _servers;
-	std::mutex _server_mtx;
-	std::unordered_map<int, std::string> m_tokens;
-	std::mutex m_token_mtx;
+	std::unordered_map<std::string, ChatServer> m_servers;
+	std::mutex m_server_mtx;
+	//std::unordered_map<int, std::string> m_tokens;
+	//std::mutex m_token_mtx;
 
 };
 

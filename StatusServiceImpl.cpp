@@ -5,6 +5,8 @@
 #include <boost/uuid/random_generator.hpp>
 #include <boost/uuid/uuid_io.hpp>
 #include <climits>
+#include <sstream>
+#include "RedisMgr.h"
 
 std::string generate_unique_string() {
 	// 创建UUID对象
@@ -31,30 +33,62 @@ Status StatusServiceImpl::getChatServer(ServerContext* context, const GetChatSer
 StatusServiceImpl::StatusServiceImpl()
 {
 	auto& cfg = ConfigMgr::getInstance();
-	ChatServer server;
-	server.port = cfg["ChatServer1"]["port"];
-	server.host = cfg["ChatServer1"]["host"];
-	server.con_count = 0;
-	server.name = cfg["ChatServer1"]["name"];
-	_servers[server.name] = server;
+	auto server_list = cfg["ChatServers"]["name"];
 
-	server.port = cfg["ChatServer2"]["port"];
-	server.host = cfg["ChatServer2"]["host"];
-	server.name = cfg["ChatServer2"]["name"];
-	server.con_count = 0;
-	_servers[server.name] = server;
+	std::vector<std::string> words;
+
+	std::stringstream ss(server_list);
+	std::string word;
+
+	while (std::getline(ss, word, ',')) {
+		words.push_back(word);
+	}
+
+	for (auto& word : words) {
+		if (cfg[word]["name"].empty()) {
+			continue;
+		}
+
+		ChatServer server;
+		server.port = cfg[word]["port"];
+		server.host = cfg[word]["host"];
+		server.name = cfg[word]["name"];
+		m_servers[server.name] = server;
+	}
 
 }
 
 ChatServer StatusServiceImpl::getChatServer() {
-	std::lock_guard<std::mutex> guard(_server_mtx);
-	auto minServer = _servers.begin()->second;
+	std::lock_guard<std::mutex> guard(m_server_mtx);
+	auto minServer = m_servers.begin()->second;
+	auto count_str = RedisMgr::getInstance()->hget(LOGIN_COUNT, minServer.name);
+	if (count_str.empty()) {
+		//不存在则默认设置为最大
+		minServer.con_count = INT_MAX;
+	}
+	else {
+		minServer.con_count = std::stoi(count_str);
+	}
 
-	for (const auto& server : _servers) {
+
+	// 使用范围基于for循环
+	for (auto& server : m_servers) {
+
+		if (server.second.name == minServer.name) {
+			continue;
+		}
+
+		auto count_str = RedisMgr::getInstance()->hget(LOGIN_COUNT, server.second.name);
+		if (count_str.empty()) {
+			server.second.con_count = INT_MAX;
+		}
+		else {
+			server.second.con_count = std::stoi(count_str);
+		}
+
 		if (server.second.con_count < minServer.con_count) {
 			minServer = server.second;
 		}
-		
 	}
 
 	return minServer;
@@ -64,16 +98,22 @@ Status StatusServiceImpl::login(ServerContext* context, const LoginReq* request,
 {
 	auto uid = request->uid();
 	auto token = request->token();
-	std::lock_guard<std::mutex> locker(m_token_mtx);
-	auto iter = m_tokens.find(uid);
-	if (iter == m_tokens.end()) {
+
+	std::string uid_str = std::to_string(uid);
+	std::string token_key = USERTOKENPREFIX + uid_str;
+	std::string token_value = "";
+	//???
+	bool success = RedisMgr::getInstance()->get(token_key, token_value);
+	if (success) {
 		reply->set_error(ErrorCodes::UidInvalid);
 		return Status::OK;
 	}
-	if (iter->second != token) {
+
+	if (token_value != token) {
 		reply->set_error(ErrorCodes::TokenInvalid);
 		return Status::OK;
 	}
+
 	reply->set_error(ErrorCodes::Success);
 	reply->set_uid(uid);
 	reply->set_token(token);
@@ -82,7 +122,8 @@ Status StatusServiceImpl::login(ServerContext* context, const LoginReq* request,
 
 void StatusServiceImpl::insertToken(int uid, std::string token)
 {
-	std::lock_guard<std::mutex> locker(m_token_mtx);
-	m_tokens[uid] = token;
+	std::string uid_str = std::to_string(uid);
+	std::string token_key = USERTOKENPREFIX + uid_str;
+	RedisMgr::getInstance()->set(token_key, token);
 }
 
